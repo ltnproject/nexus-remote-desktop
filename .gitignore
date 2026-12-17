@@ -1,0 +1,31 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.log
+
+# Rust
+src-tauri/target/
+target/
+
+# Tauri generated icons (regenerate with `tauri icon assets/icon.svg`)
+src-tauri/icons/
+
+# Android
+.gradle/
+mobile-android/build/
+mobile-android/app/build/
+mobile-android/local.properties
+*.apk
+
+# iOS
+mobile-ios/Pods/
+mobile-ios/NEXUS.xcodeproj/
+mobile-ios/NEXUS.xcworkspace/
+mobile-ios/build/
+*.xcuserstate
+
+# Signalling
+signaling/node_modules/
+
+.DS_Store

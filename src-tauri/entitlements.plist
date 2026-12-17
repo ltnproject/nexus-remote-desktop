@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <key>com.apple.security.network.server</key>
+  <true/>
+  <key>com.apple.security.personal-information.addressbook</key>
+  <false/>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>NEXUS captures the selected display or window so it can be streamed to your paired devices.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>NEXUS captures system audio output for low-latency audio streaming.</string>
+</dict>
+</plist>

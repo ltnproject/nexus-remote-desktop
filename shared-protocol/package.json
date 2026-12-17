@@ -1,0 +1,13 @@
+{
+  "name": "@nexus/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Platform-neutral NEXUS wire protocol: framing, pairing, input mapping, transfers, discovery, signaling",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  }
+}

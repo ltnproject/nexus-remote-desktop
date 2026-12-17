@@ -1,0 +1,29 @@
+[package]
+name = "nexus-desktop"
+version = "0.1.0"
+description = "NEXUS desktop host and client (Tauri 2)"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "nexus_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+nexus-protocol = { path = "crates/nexus-protocol" }
+nexus-core = { path = "crates/nexus-core" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[workspace]
+members = ["crates/nexus-protocol", "crates/nexus-core"]
+resolver = "2"

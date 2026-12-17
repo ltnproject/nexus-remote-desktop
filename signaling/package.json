@@ -1,0 +1,13 @@
+{
+  "name": "nexus-signaling",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Development WebSocket relay for NEXUS offer/answer/ICE exchange",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
