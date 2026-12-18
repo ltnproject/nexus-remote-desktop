@@ -1,0 +1,354 @@
+name: Build and release apps
+
+# Builds all four NEXUS clients (Windows, macOS, iOS/iPadOS, Android) and
+# publishes one GitHub release per platform, each under its own tag:
+#
+#   WindowsOS-v<version>     iOS-iPadOS-v<version>
+#   macOS-v<version>         AndoidOS-v<version>
+#
+# Run it from Actions -> "Build and release apps" -> Run workflow, or push a
+# tag such as v1.0.0. Every job builds independently, so a failure on one
+# platform does not hold back the others.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp into all four apps and use in the tags (without the leading v)"
+        required: true
+        default: "1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve version from input or tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION}" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$version' is not a major.minor.patch version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $version"
+
+  windows:
+    name: Windows desktop
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Stamp version
+        shell: bash
+        run: node scripts/stamp-version.mjs "$VERSION"
+
+      - name: Build MSI and NSIS installers
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build-desktop-windows.ps1
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          mkdir -p dist
+          cp "$bundle"/msi/*.msi dist/
+          cp "$bundle"/nsis/*-setup.exe dist/
+          ls -l dist
+
+      - name: Remove existing release and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/reset-release.sh "WindowsOS-v$VERSION"
+
+      - name: Publish Windows release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: WindowsOS-v${{ needs.prepare.outputs.version }}
+          name: NEXUS for Windows v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: dist/*
+          body: |
+            NEXUS for Windows 10/11 (x64) v${{ needs.prepare.outputs.version }}.
+
+            - `NEXUS_*_x64_en-US.msi` — MSI installer
+            - `NEXUS_*_x64-setup.exe` — NSIS installer
+
+            Built from `${{ github.sha }}` on windows-latest. Windows needs the
+            WebView2 runtime, which is present on Windows 11 and current Windows 10.
+
+  macos:
+    name: macOS desktop
+    needs: prepare
+    runs-on: macos-14
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Stamp version
+        shell: bash
+        run: node scripts/stamp-version.mjs "$VERSION"
+
+      - name: Build universal DMG
+        run: bash scripts/build-desktop-macos.sh
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/universal-apple-darwin/release/bundle"
+          mkdir -p dist
+          cp "$bundle"/dmg/*.dmg dist/
+          # Zip the .app so the bundle keeps its structure and symlinks.
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$bundle/macos/NEXUS.app" "dist/NEXUS_$VERSION.app.zip"
+          ls -l dist
+
+      - name: Remove existing release and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/reset-release.sh "macOS-v$VERSION"
+
+      - name: Publish macOS release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: macOS-v${{ needs.prepare.outputs.version }}
+          name: NEXUS for macOS v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: dist/*
+          body: |
+            NEXUS for macOS 12+ (Apple Silicon and Intel) v${{ needs.prepare.outputs.version }}.
+
+            - `NEXUS_*_universal.dmg` — disk image
+            - `NEXUS_${{ needs.prepare.outputs.version }}.app.zip` — raw app bundle
+
+            Built from `${{ github.sha }}` on macos-14. The bundle is not
+            notarized, so the first launch needs System Settings > Privacy &
+            Security > "Open Anyway".
+
+  ios:
+    name: iOS and iPadOS
+    needs: prepare
+    runs-on: macos-14
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Stamp version
+        shell: bash
+        run: node scripts/stamp-version.mjs "$VERSION"
+
+      - name: Install XcodeGen and CocoaPods
+        run: brew install xcodegen cocoapods
+
+      - name: Build archive
+        env:
+          # No signing identity is available on a hosted runner by default, so
+          # the app is archived unsigned and packaged as an unsigned IPA.
+          CODE_SIGNING_ALLOWED: "NO"
+        run: bash scripts/build-ios.sh
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="mobile-ios/build/NEXUS.xcarchive/Products/Applications/NEXUS.app"
+          test -d "$app" || { echo "::error::No NEXUS.app in the archive"; exit 1; }
+          rm -rf dist/ipa
+          mkdir -p dist/ipa/Payload
+          cp -R "$app" dist/ipa/Payload/
+          (cd dist/ipa && zip -qry "$GITHUB_WORKSPACE/dist/NEXUS_${VERSION}_unsigned.ipa" Payload)
+          ls -l dist
+
+      - name: Remove existing release and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/reset-release.sh "iOS-iPadOS-v$VERSION"
+
+      - name: Publish iOS and iPadOS release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: iOS-iPadOS-v${{ needs.prepare.outputs.version }}
+          name: NEXUS for iOS and iPadOS v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: dist/*.ipa
+          body: |
+            NEXUS for iPhone and iPad, iOS/iPadOS 16+ (arm64), v${{ needs.prepare.outputs.version }}.
+
+            - `NEXUS_${{ needs.prepare.outputs.version }}_unsigned.ipa` — unsigned IPA
+
+            Built from `${{ github.sha }}` on macos-14. The IPA is unsigned because
+            the workflow has no Apple signing identity; re-sign it with your team
+            (Xcode, Apple Configurator, or a sideloading tool) to install on a
+            device. To ship signed builds, add your certificate and provisioning
+            profile as secrets and set `CODE_SIGNING_ALLOWED=YES`.
+
+  android:
+    name: Android
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # Optional: set these repository secrets to ship a signed release APK.
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Stamp version
+        shell: bash
+        run: node scripts/stamp-version.mjs "$VERSION"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.7"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 35
+        run: >-
+          sdkmanager --install
+          "platforms;android-35"
+          "build-tools;35.0.0"
+          "build-tools;34.0.0"
+          "platform-tools"
+
+      - name: Provide signing keystore
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        run: |
+          set -euo pipefail
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nexus-release.jks"
+          {
+            echo "NEXUS_ANDROID_KEYSTORE=$RUNNER_TEMP/nexus-release.jks"
+            echo "NEXUS_ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "NEXUS_ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "NEXUS_ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Run unit tests, assemble APK and bundle
+        working-directory: mobile-android
+        run: >-
+          gradle
+          :app:testDebugUnitTest
+          :app:assembleRelease
+          :app:bundleRelease
+          :app:assembleDebug
+          --stacktrace
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks="mobile-android/app/build/outputs/apk"
+          mkdir -p dist
+          for f in "$apks"/release/*.apk; do
+            cp "$f" "dist/NEXUS_${VERSION}_$(basename "$f" .apk).apk"
+          done
+          for f in "$apks"/debug/*.apk; do
+            cp "$f" "dist/NEXUS_${VERSION}_debug.apk"
+          done
+          for f in mobile-android/app/build/outputs/bundle/release/*.aab; do
+            cp "$f" "dist/NEXUS_${VERSION}.aab"
+          done
+          ls -l dist
+
+      - name: Remove existing release and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/reset-release.sh "AndoidOS-v$VERSION"
+
+      - name: Publish Android release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: AndoidOS-v${{ needs.prepare.outputs.version }}
+          name: NEXUS for Android v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: dist/*
+          body: |
+            NEXUS for Android 8.0+ (API 26+) v${{ needs.prepare.outputs.version }}.
+
+            - `NEXUS_${{ needs.prepare.outputs.version }}_app-release-unsigned.apk` — release APK, unsigned unless signing secrets are configured
+            - `NEXUS_${{ needs.prepare.outputs.version }}_app-release.apk` — signed release APK (only when signing secrets are configured)
+            - `NEXUS_${{ needs.prepare.outputs.version }}_debug.apk` — debug-signed APK, installable for testing
+            - `NEXUS_${{ needs.prepare.outputs.version }}.aab` — Android App Bundle for Play Console
+
+            Built from `${{ github.sha }}` on ubuntu-latest.
