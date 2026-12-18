@@ -5,7 +5,7 @@ set -euo pipefail
 # Requirements: macOS 14+, Xcode 15+, XcodeGen, CocoaPods, an Apple developer
 # team for device builds, and a paid account for TestFlight distribution.
 
-cd "$(dirname "$0")/mobile-ios"
+cd "$(dirname "$0")/../mobile-ios"
 
 command -v xcodegen >/dev/null || { echo "xcodegen not found: brew install xcodegen"; exit 1; }
 command -v pod >/dev/null || { echo "cocoapods not found: brew install cocoapods"; exit 1; }
