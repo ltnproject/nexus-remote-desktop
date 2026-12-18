@@ -4,7 +4,19 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - "mobile-android/**"
+      - "mobile-ios/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - ".github/workflows/mobile-build.yml"
   pull_request:
+    paths-ignore:
+      - "mobile-android/**"
+      - "mobile-ios/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - ".github/workflows/mobile-build.yml"
 
 concurrency:
   group: desktop-build-${{ github.ref }}
