@@ -17,6 +17,7 @@ pub const CHANNEL_CONTROL: u8 = 6;
 
 pub const FLAG_LAST: u8 = 1 << 0;
 pub const FLAG_KEYFRAME: u8 = 1 << 1;
+pub const FLAG_RESET: u8 = 1 << 2;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FrameError {
@@ -195,5 +196,54 @@ mod tests {
     fn guards_decoder_memory() {
         let mut decoder = FrameDecoder::new(4);
         assert_eq!(decoder.push(&[1, 2, 3, 4, 5]), Err(FrameError::BufferOverflow));
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        name: String,
+        channel: u8,
+        opcode: u8,
+        seq: u32,
+        flags: u8,
+        payload_hex: String,
+        expected_hex: String,
+    }
+
+    fn unhex(input: &str) -> Vec<u8> {
+        assert!(input.len() % 2 == 0, "odd hex fixture");
+        (0..input.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&input[index..index + 2], 16).expect("valid hex"))
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn matches_the_typescript_fixtures() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/frames.json"
+        ))
+        .expect("fixture json");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let frame = Frame {
+                channel: case.channel,
+                opcode: case.opcode,
+                seq: case.seq,
+                flags: case.flags,
+                payload: unhex(&case.payload_hex),
+            };
+            let encoded = encode_frame(&frame).expect("encodes");
+            assert_eq!(hex(&encoded), case.expected_hex.to_lowercase(), "case {}", case.name);
+        }
     }
 }

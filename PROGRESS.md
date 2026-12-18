@@ -1,7 +1,7 @@
 # Progress
 
-Snapshot saved 2026-12-17 before pausing work. This file is the handoff note:
-what exists, what is stubbed, and what to do next.
+Snapshot saved 2026-12-18. This file is the handoff note: what exists, what is
+stubbed, and what to do next.
 
 ## Done and verified
 
@@ -19,6 +19,8 @@ what exists, what is stubbed, and what to do next.
 - Signaling room state machine: join, host-only approval, relay gating,
   message-id dedupe, TTL garbage collection.
 - Telemetry smoothing and quality classification.
+- Cross-language fixtures (`tests/fixtures/frames.json`) generated from the
+  TypeScript encoder and asserted by both TS and Rust tests.
 
 ### Web client (`src/`)
 
@@ -35,18 +37,24 @@ what exists, what is stubbed, and what to do next.
 
 ### Tests and QA
 
-- 61 Vitest tests across 8 files, all passing.
+- 67 Vitest tests across 9 files, all passing.
 - TypeScript clean, production build succeeds.
+- 26 Rust tests across `nexus-protocol` and `nexus-core`, all passing.
+- Tauri shell type-checks (`cargo check -p nexus-desktop`) with GTK/WebKit
+  development libraries installed; commands compile.
 - 8 screens rendered in headless Chromium with no console or page errors; toast
   overlap and navigation translucency fixed after inspection.
 
-### Rust scaffold (`src-tauri/`)
+### Rust (`src-tauri/`)
 
-- `nexus-protocol`: messages, framing, pairing, WoL.
-- `nexus-core`: capture/encoder/input traits, session manager, transfer plan,
-  recording lifecycle, WoL send, mock backends, unit tests.
-- Tauri commands for session start/stop, input, targets, WoL, pairing code.
-- Tauri 2 config, capabilities, entitlements.
+- `nexus-protocol`: messages, framing, pairing, WoL, verified by tests.
+- `nexus-core`: capture/encoder/input traits and mocks, session manager, transfer
+  planning, recording lifecycle, WoL send, and a `FileReceiver` that writes
+  out-of-order chunks to disk and verifies SHA-256, all covered by tests.
+- `FLAG_RESET` added to match the TypeScript flag set.
+- Tauri commands, config, capabilities and entitlements compile via
+  `cargo check`; bundling and runtime are untested.
+- Icons generated into `src-tauri/icons/` from `assets/icon.svg`.
 
 ### Mobile and signaling scaffolds
 
@@ -58,13 +66,15 @@ what exists, what is stubbed, and what to do next.
 
 ### Build tooling
 
-- `scripts/verify-web.sh`, `build-desktop-macos.sh`,
-  `build-desktop-windows.ps1`, `build-ios.sh`, `build-android.sh`.
+- `scripts/verify-web.sh`, `verify-rust.sh`, `gen-parity-fixtures.mjs`,
+  `build-desktop-macos.sh`, `build-desktop-windows.ps1`, `build-ios.sh`,
+  `build-android.sh`, `qa-shots.mjs`.
 - `assets/icon.svg` source for `tauri icon`.
 - `README.md`, `BUILD_STATUS.md`, screenshots in `docs/screenshots/`.
 
 ## Partial or stubbed
 
+- Tauri shell: type-checked only. No bundle, no window, no live command calls.
 - Native capture: only the trait and `MockCapture`. No DXGI/ScreenCaptureKit
   adapter.
 - Hardware encoding: only encoder selection logic. No Media Foundation, NVENC,
@@ -74,8 +84,8 @@ what exists, what is stubbed, and what to do next.
 - Audio streaming: modeled in the UI and settings, no WASAPI loopback or
   ScreenCaptureKit audio pipeline.
 - Recording: path policy and state only, no muxer writing `.mkv`/`.mp4`.
-- File transfer: framing and chunk plan verified, no disk I/O and no live
-  DataChannel transfer in a native client.
+- File transfer: planning and the Rust disk receiver are tested, but nothing is
+  wired to a live DataChannel yet and there is no sender-side file reader.
 - Terminal: simulated in the web viewer, no PTY/ConPTY backend.
 - Clipboard: simulated in the web viewer, no native clipboard bridge.
 - WebRTC: signaling/framing tested as pure logic; no end-to-end media session
@@ -86,16 +96,17 @@ what exists, what is stubbed, and what to do next.
 
 ## Next steps, in order
 
-1. Install Rust; make `cargo test` and `cargo check` pass for both crates and the
-   Tauri app. Reconcile any command signatures and feature flags.
+1. Run `cargo tauri build` on Windows and macOS, then smoke-test the shell with
+   a real window.
 2. Wire the React client to Tauri commands behind a capability check, keeping the
    preview simulator for browser-only use.
 3. Implement Windows capture/encode/input adapters and a single-monitor live
    session; then macOS equivalents.
 4. Implement native clipboard, PTY and audio pipelines.
-5. Implement WebRTC signaling client and DataChannel transport on desktop, then
-   iOS and Android; verify a real two-device session.
-6. Add muxed recording and a transfer write path with hash verification.
-7. Generate icons, run the four build scripts on their native hosts, and update
+5. Implement the WebRTC signaling client and DataChannel transport on desktop,
+   then iOS and Android; connect `FileReceiver` to the file channel and verify a
+   real two-device session.
+6. Add muxed recording.
+7. Run the four build scripts on their native hosts and update
    `BUILD_STATUS.md` with real results.
 8. Add integration tests that exercise two peers over a loopback signaling relay.

@@ -16,3 +16,4 @@ pub use capture::{CaptureBackend, CaptureError, FrameSink, MockCapture};
 pub use encode::{plan_encoder, Codec, EncoderBackend, EncoderPlan, HardwareSupport};
 pub use input::{InputEvent, InputInjector, KeyAction, MockInjector};
 pub use session::{SessionError, SessionInfo, SessionManager, SessionRequest, SessionState};
+pub use transfer::{expected_chunk_length, plan_transfer, FileReceiver, ReceiveError, ReceivedFile, TransferError, TransferPlan};

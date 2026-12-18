@@ -11,7 +11,7 @@ pub mod wol;
 pub use framing::{
     decode_header, encode_frame, Frame, FrameDecoder, FrameError, FrameHeader, CHANNEL_AUDIO,
     CHANNEL_CLIPBOARD, CHANNEL_CONTROL, CHANNEL_FILE, CHANNEL_INPUT, CHANNEL_TERMINAL, CHANNEL_VIDEO,
-    FLAG_KEYFRAME, FLAG_LAST, HEADER_SIZE, MAX_PAYLOAD,
+    FLAG_KEYFRAME, FLAG_LAST, FLAG_RESET, HEADER_SIZE, MAX_PAYLOAD,
 };
 pub use messages::*;
 pub use pairing::{attempt_policy, decode_hex, derive_pairing_pin, AttemptState};

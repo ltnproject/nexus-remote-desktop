@@ -1,0 +1,47 @@
+[
+  {
+    "name": "empty video keyframe",
+    "channel": 0,
+    "opcode": 1,
+    "seq": 0,
+    "flags": 2,
+    "payloadHex": "",
+    "expectedHex": "4e580100020100000000000000000000"
+  },
+  {
+    "name": "input pointer",
+    "channel": 2,
+    "opcode": 3,
+    "seq": 42,
+    "flags": 0,
+    "payloadHex": "00ff10",
+    "expectedHex": "4e580102000300000000002a0000000300ff10"
+  },
+  {
+    "name": "terminal last fragment",
+    "channel": 5,
+    "opcode": 1,
+    "seq": 4294967295,
+    "flags": 1,
+    "payloadHex": "68656c6c6f",
+    "expectedHex": "4e58010501010000ffffffff0000000568656c6c6f"
+  },
+  {
+    "name": "file reset",
+    "channel": 3,
+    "opcode": 9,
+    "seq": 7,
+    "flags": 4,
+    "payloadHex": "000102030405060708090a0b0c0d0e0f",
+    "expectedHex": "4e580103040900000000000700000010000102030405060708090a0b0c0d0e0f"
+  },
+  {
+    "name": "clipboard utf8",
+    "channel": 4,
+    "opcode": 2,
+    "seq": 1,
+    "flags": 3,
+    "payloadHex": "4e4558555320e29c93",
+    "expectedHex": "4e5801040302000000000001000000094e4558555320e29c93"
+  }
+]

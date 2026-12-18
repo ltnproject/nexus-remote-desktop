@@ -13,9 +13,9 @@ protocol, web client and test suite are implemented and verified. Native capture
 encoding and input adapters are interface-level only, and the Rust, iOS and
 Android targets have not been compiled in the build environment used so far.
 
-- Verified: TypeScript typecheck, 61 unit/integration tests, production web
-  build, and rendered visual QA of 8 screens.
-- Not verified: Rust/Tauri build, iOS build, Android build, signaling server
+- Verified: TypeScript typecheck, 67 web tests, 26 Rust tests for the protocol and
+  core crates, production web build, and rendered visual QA of 8 screens.
+- Not verified: Tauri bundle/runtime, iOS build, Android build, signaling server
   runtime, live peer-to-peer media against a real host.
 
 Details and exact commands are in [BUILD_STATUS.md](BUILD_STATUS.md). The
@@ -52,7 +52,7 @@ docs/screenshots/     Rendered UI captures
 npm install
 npm run dev          # http://localhost:5173
 npm run build        # typecheck + production bundle
-npm test             # 61 tests
+npm test             # 67 tests
 ```
 
 The web client renders the full NEXUS UX with a simulated host session: pairing
@@ -131,9 +131,12 @@ password. Tailscale peers are detected in `100.64.0.0/10`.
 ## Tests
 
 `tests/` covers framing and reassembly, input mapping, pairing policy, transfer
-chunk planning, Wake-on-LAN packets, discovery/routing, the signaling room state
-machine, and telemetry smoothing. Rust and Android unit tests exist alongside
-their modules but have not been executed in this environment.
+chunk planning and file receiving, Wake-on-LAN packets, discovery/routing, the
+signaling room state machine, telemetry smoothing, and byte-for-byte parity
+between the TypeScript and Rust encoders. Run `npm test` for 67 web tests and
+`bash scripts/verify-rust.sh` for 26 Rust tests across the two crates, and
+`bash scripts/verify-tauri.sh` to type-check the desktop shell. Android
+unit tests exist but have not been executed in this environment.
 
 ## License
 

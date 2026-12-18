@@ -7,4 +7,5 @@ description = "Capture, encoding, input and session orchestration for NEXUS"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+sha2 = "0.10"
 nexus-protocol = { path = "../nexus-protocol" }
