@@ -1,0 +1,80 @@
+name: Desktop build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "mobile-android/**"
+      - "mobile-ios/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - ".github/workflows/mobile-build.yml"
+  pull_request:
+    paths-ignore:
+      - "mobile-android/**"
+      - "mobile-ios/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - ".github/workflows/mobile-build.yml"
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS universal
+            os: macos-latest
+            bundle: src-tauri/target/universal-apple-darwin/release/bundle
+            artifact: nexus-macos-universal
+          - name: Windows x64
+            os: windows-latest
+            bundle: src-tauri/target/x86_64-pc-windows-msvc/release/bundle
+            artifact: nexus-windows-x64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Build macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/build-desktop-macos.sh
+
+      - name: Build Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-desktop-windows.ps1
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.bundle }}
+          if-no-files-found: error
+          retention-days: 14

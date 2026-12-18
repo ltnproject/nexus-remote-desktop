@@ -6,7 +6,7 @@ set -euo pipefail
 # ANDROID_HOME (or ANDROID_SDK_ROOT) exported. Gradle wrapper is generated on
 # first run if it is missing.
 
-cd "$(dirname "$0")/mobile-android"
+cd "$(dirname "$0")/../mobile-android"
 
 if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
   echo "ANDROID_HOME or ANDROID_SDK_ROOT must point at an Android SDK with platform 35."

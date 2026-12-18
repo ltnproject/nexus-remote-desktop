@@ -72,11 +72,11 @@ class NexusSession(private val context: Context) {
             }
         })
 
-        created.createDataChannel("nexus-input", orderedChannel())
-        created.createDataChannel("nexus-file", unorderedChannel())
-        created.createDataChannel("nexus-clipboard", orderedChannel())
-        created.createDataChannel("nexus-terminal", orderedChannel())
-        created.createDataChannel("nexus-control", orderedChannel())
+        peer?.createDataChannel("nexus-input", orderedChannel())
+        peer?.createDataChannel("nexus-file", unorderedChannel())
+        peer?.createDataChannel("nexus-clipboard", orderedChannel())
+        peer?.createDataChannel("nexus-terminal", orderedChannel())
+        peer?.createDataChannel("nexus-control", orderedChannel())
     }
 
     private fun orderedChannel() = DataChannel.Init().apply { ordered = true }
