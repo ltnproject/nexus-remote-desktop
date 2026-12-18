@@ -74,7 +74,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: src-tauri -> target
 
       - name: Stamp version
         shell: bash
@@ -121,7 +121,7 @@ jobs:
   macos:
     name: macOS desktop
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -138,7 +138,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: src-tauri -> target
 
       - name: Stamp version
         shell: bash
@@ -186,7 +186,7 @@ jobs:
   ios:
     name: iOS and iPadOS
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -274,19 +274,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK platform 35
-        run: >-
-          sdkmanager --install
-          "platforms;android-35"
-          "build-tools;35.0.0"
-          "build-tools;34.0.0"
-          "platform-tools"
+      - name: Install SDK platform and build tools
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+          test -n "$sdkmanager_bin"
+          yes | "$sdkmanager_bin" --licenses > /dev/null || true
+          "$sdkmanager_bin" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
 
       - name: Provide signing keystore
         if: env.ANDROID_KEYSTORE_BASE64 != ''
