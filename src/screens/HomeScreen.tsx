@@ -1,3 +1,4 @@
+import { Radio } from "lucide-react";
 import type { Device } from "@nexus/protocol";
 import { DeviceCard } from "../components/DeviceCard";
 import { QuickConnect } from "../components/QuickConnect";
@@ -5,29 +6,47 @@ import { greetingFor } from "../lib/telemetry";
 
 export function HomeScreen({
   devices,
+  signalingOnline = false,
   onConnect,
   onWake,
   onCopy,
   onQuickConnect,
   onViewDevices,
+  onStartHost,
 }: {
   devices: Device[];
+  signalingOnline?: boolean;
   onConnect: (device: Device) => void;
   onWake: (device: Device) => void;
   onCopy: (value: string, label: string) => void;
   onQuickConnect: (value: string) => string | null;
   onViewDevices: () => void;
+  onStartHost?: () => void;
 }) {
   const online = devices.filter((device) => device.online).length;
   const featured = devices.slice(0, 3);
 
   return (
     <div className="space-y-6">
-      <section>
-        <h1 className="text-[27px] font-semibold leading-tight tracking-[-0.01em] text-ink sm:text-[30px]">
-          {greetingFor(new Date().getHours())}
-        </h1>
-        <p className="mt-1.5 text-[13px] text-muted">Your devices are ready when you are.</p>
+      <section className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[27px] font-semibold leading-tight tracking-[-0.01em] text-ink sm:text-[30px]">
+            {greetingFor(new Date().getHours())}
+          </h1>
+          <p className="mt-1.5 text-[13px] text-muted">
+            {signalingOnline ? "Signaling relay online · live hosts discovered." : "Your devices are ready when you are."}
+          </p>
+        </div>
+        {onStartHost && (
+          <button
+            type="button"
+            onClick={onStartHost}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-accent/35 bg-accent/10 px-3 text-[12px] font-medium text-accent-soft transition hover:bg-accent/20 hover:text-ink"
+          >
+            <Radio className="h-3.5 w-3.5" aria-hidden />
+            Share this screen
+          </button>
+        )}
       </section>
 
       <QuickConnect onSubmit={onQuickConnect} />

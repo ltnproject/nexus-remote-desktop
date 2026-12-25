@@ -31,8 +31,8 @@ export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.nexus.dev
 
 export class NexusWebRtcClient {
   private readonly pc: RTCPeerConnection;
-  private readonly control: RTCDataChannel;
-  private readonly fast: RTCDataChannel;
+  private control: RTCDataChannel;
+  private fast: RTCDataChannel;
   private readonly decoder = new FrameDecoder();
   private phase: PeerPhase = "idle";
 
@@ -41,10 +41,15 @@ export class NexusWebRtcClient {
     this.control = this.pc.createDataChannel("nexus-control", { ordered: true });
     this.fast = this.pc.createDataChannel("nexus-fast", { ordered: false, maxRetransmits: 0 });
 
-    this.control.binaryType = "arraybuffer";
-    this.fast.binaryType = "arraybuffer";
-    this.control.onmessage = (event) => this.onMessage(event.data);
-    this.fast.onmessage = (event) => this.onMessage(event.data);
+    this.wireChannel(this.control);
+    this.wireChannel(this.fast);
+
+    this.pc.ondatachannel = (event) => {
+      const ch = event.channel;
+      if (ch.label === "nexus-control") this.control = ch;
+      else if (ch.label === "nexus-fast") this.fast = ch;
+      this.wireChannel(ch);
+    };
 
     this.pc.ontrack = (event) => {
       const [stream] = event.streams;
@@ -59,6 +64,11 @@ export class NexusWebRtcClient {
         state === "connected" ? "live" : state === "failed" ? "failed" : state === "closed" ? "closed" : "connecting";
       this.setPhase(phase);
     };
+  }
+
+  private wireChannel(channel: RTCDataChannel): void {
+    channel.binaryType = "arraybuffer";
+    channel.onmessage = (event) => this.onMessage(event.data);
   }
 
   get connection(): RTCPeerConnection {
@@ -76,6 +86,15 @@ export class NexusWebRtcClient {
     this.setPhase("offer");
     this.options.onSignal({ type: "offer", data: offer });
     return offer;
+  }
+
+  async acceptOffer(offer: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> {
+    await this.pc.setRemoteDescription(offer);
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    this.setPhase("connecting");
+    this.options.onSignal({ type: "answer", data: answer });
+    return answer;
   }
 
   async acceptAnswer(answer: RTCSessionDescriptionInit): Promise<void> {

@@ -6,6 +6,7 @@
   "description": "NEXUS — low-latency, end-to-end encrypted remote desktop ecosystem",
   "scripts": {
     "dev": "vite",
+    "dev:live": "node scripts/dev-live.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
     "typecheck": "tsc --noEmit",
