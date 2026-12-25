@@ -22,7 +22,9 @@ mobile-ios/NEXUS.xcworkspace/
 mobile-ios/build/
 *.xcuserstate
 
-# Signalling
+# Signalling & Host
 signaling/node_modules/
+host/.protocol.mjs
+.nexus-received/
 
 .DS_Store

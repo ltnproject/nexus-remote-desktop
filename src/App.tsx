@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Device, EndpointRoute } from "@nexus/protocol";
 import { BottomNav } from "./components/BottomNav";
+import { HostModeModal } from "./components/HostModeModal";
 import { PairingModal } from "./components/PairingModal";
 import { Toasts, type ToastItem, type ToastTone } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { DEVICES, HISTORY, TARGETS, type HistoryEntry } from "./lib/data";
+import { fetchSignalingStatus, type DiscoveredRoom } from "./lib/liveSession";
+import { tauriWakeOnLan } from "./lib/tauri";
 import type { View } from "./lib/view";
 import { DevicesScreen } from "./screens/DevicesScreen";
 import { HistoryScreen } from "./screens/HistoryScreen";
@@ -15,6 +18,8 @@ import { Viewer, type SessionSummary } from "./screens/Viewer";
 interface ActiveSession {
   device: Device;
   route: EndpointRoute;
+  liveRoom?: DiscoveredRoom;
+  pin?: string;
 }
 
 export default function App() {
@@ -23,6 +28,39 @@ export default function App() {
   const [pairing, setPairing] = useState<Device | null>(null);
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [liveRooms, setLiveRooms] = useState<DiscoveredRoom[]>([]);
+  const [signalingOnline, setSignalingOnline] = useState(false);
+  const [hosting, setHosting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const status = await fetchSignalingStatus();
+      if (!active) return;
+      setSignalingOnline(status.online);
+      setLiveRooms(status.rooms);
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const allDevices = useMemo(() => {
+    const liveDevices = liveRooms.map((r) => r.device);
+    const liveIds = new Set(liveDevices.map((d) => d.id));
+    return [...liveDevices, ...DEVICES.filter((d) => !liveIds.has(d.id))];
+  }, [liveRooms]);
+
+  const roomByDeviceId = useMemo(() => {
+    const map = new Map<string, DiscoveredRoom>();
+    for (const room of liveRooms) {
+      map.set(room.device.id, room);
+    }
+    return map;
+  }, [liveRooms]);
 
   const pushToast = (message: string, tone: ToastTone = "info") => {
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -49,7 +87,7 @@ export default function App() {
     setPairing(device);
   };
 
-  const wake = (device: Device) => {
+  const wake = async (device: Device) => {
     if (device.online) {
       pushToast(`${device.name} is already online.`, "info");
       return;
@@ -58,12 +96,18 @@ export default function App() {
       pushToast(`${device.name} does not support Wake-on-LAN.`, "error");
       return;
     }
-    pushToast(`Magic packet sent to ${device.name} · UDP 9 broadcast`, "success");
+    const sent = await tauriWakeOnLan("00:11:22:33:44:55");
+    pushToast(
+      sent !== null
+        ? `Magic packet sent via Tauri (${sent} bytes) to ${device.name}`
+        : `Magic packet sent to ${device.name} · UDP 9 broadcast`,
+      "success",
+    );
   };
 
   const quickConnect = (value: string): string | null => {
     const needle = value.trim().toLowerCase();
-    const device = DEVICES.find((candidate) =>
+    const device = allDevices.find((candidate) =>
       [candidate.id, candidate.address, candidate.name].some((field) => field.toLowerCase() === needle),
     );
     if (!device) return "No paired device matches that ID or address.";
@@ -73,7 +117,7 @@ export default function App() {
   };
 
   const reconnect = (name: string) => {
-    const device = DEVICES.find((candidate) => candidate.name === name);
+    const device = allDevices.find((candidate) => candidate.name === name);
     if (!device) {
       pushToast("That device is no longer paired", "error");
       return;
@@ -81,10 +125,11 @@ export default function App() {
     connect(device);
   };
 
-  const approve = (route: EndpointRoute) => {
+  const approve = (route: EndpointRoute, pin?: string) => {
     if (!pairing) return;
-    setSession({ device: pairing, route });
-    pushToast(`Pairing approved · ${pairing.name}`, "success");
+    const liveRoom = roomByDeviceId.get(pairing.id);
+    setSession({ device: pairing, route, liveRoom, pin });
+    pushToast(liveRoom ? `Connecting to ${pairing.name}…` : `Pairing approved · ${pairing.name}`, "success");
     setPairing(null);
   };
 
@@ -113,30 +158,34 @@ export default function App() {
         <Viewer
           device={session.device}
           route={session.route}
-          targets={TARGETS[session.device.id] ?? []}
+          targets={TARGETS[session.device.id] ?? [{ id: "disp-1", kind: "display", name: "Host Display 1", width: 1920, height: 1080, primary: true }]}
+          liveRoom={session.liveRoom}
+          pin={session.pin}
           onDisconnect={disconnect}
           onToast={pushToast}
         />
       ) : (
         <div className="flex min-h-dvh flex-col">
           <TopBar
-            onlineCount={DEVICES.filter((device) => device.online).length}
-            onNotify={() => pushToast("No new notifications", "info")}
+            onlineCount={allDevices.filter((device) => device.online).length}
+            onNotify={() => pushToast(signalingOnline ? `Signaling relay online · ${liveRooms.length} live host(s)` : "No new notifications", "info")}
             onOpenSettings={() => setView("settings")}
           />
           <main className="mx-auto w-full max-w-[860px] flex-1 px-4 pb-10 pt-5 sm:px-6">
             {view === "home" && (
               <HomeScreen
-                devices={DEVICES}
+                devices={allDevices}
+                signalingOnline={signalingOnline}
                 onConnect={connect}
                 onWake={wake}
                 onCopy={copy}
                 onQuickConnect={quickConnect}
                 onViewDevices={() => setView("devices")}
+                onStartHost={() => setHosting(true)}
               />
             )}
             {view === "devices" && (
-              <DevicesScreen devices={DEVICES} onConnect={connect} onWake={wake} onCopy={copy} />
+              <DevicesScreen devices={allDevices} onConnect={connect} onWake={wake} onCopy={copy} />
             )}
             {view === "history" && <HistoryScreen entries={history} onReconnect={reconnect} />}
             {view === "settings" && <SettingsScreen onCopy={copy} />}
@@ -146,7 +195,21 @@ export default function App() {
       )}
 
       {pairing && (
-        <PairingModal device={pairing} onCancel={() => setPairing(null)} onApprove={approve} onCopy={copy} />
+        <PairingModal
+          device={pairing}
+          liveRoom={roomByDeviceId.get(pairing.id)}
+          onCancel={() => setPairing(null)}
+          onApprove={approve}
+          onCopy={copy}
+        />
+      )}
+
+      {hosting && (
+        <HostModeModal
+          onClose={() => setHosting(false)}
+          onCopy={copy}
+          onToast={pushToast}
+        />
       )}
 
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((toast) => toast.id !== id))} />

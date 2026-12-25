@@ -23,6 +23,8 @@ import {
 import { sha256Hex, type Device, type DisplayTarget, type EndpointRoute } from "@nexus/protocol";
 import { DeviceGlyph, platformName } from "../components/DeviceGlyph";
 import { StatusPill } from "../components/StatusPill";
+import { LiveHostTransport, type DiscoveredRoom, type HostTelemetrySnapshot } from "../lib/liveSession";
+import { tauriSendInput, tauriStartSession, tauriStopSession } from "../lib/tauri";
 import {
   formatBytes,
   formatSeconds,
@@ -68,6 +70,7 @@ interface Transfer {
   progress: number;
   status: TransferStatus;
   hash?: string;
+  savedPath?: string;
 }
 
 interface TerminalLine {
@@ -77,7 +80,14 @@ interface TerminalLine {
 
 const REMOTE_CLIPBOARD = "ssh lightning@gaming-pc.tailnet.ts.net — tail -f ~/logs/nexus.log";
 
-function terminalSeed(shell: "powershell" | "zsh"): TerminalLine[] {
+function terminalSeed(shell: "powershell" | "zsh" | "bash"): TerminalLine[] {
+  if (shell === "bash") {
+    return [
+      { text: "NEXUS PTY · channel 5 · Live Host Shell", tone: "sys" },
+      { text: "Commands execute on the connected host over @nexus/protocol.", tone: "sys" },
+      { text: "", tone: "out" },
+    ];
+  }
   return shell === "powershell"
     ? [
         { text: "NEXUS PTY · channel 5 · DTLS-SRTP", tone: "sys" },
@@ -91,7 +101,7 @@ function terminalSeed(shell: "powershell" | "zsh"): TerminalLine[] {
       ];
 }
 
-function terminalOutput(command: string, shell: "powershell" | "zsh"): string[] {
+function terminalOutput(command: string, shell: "powershell" | "zsh" | "bash"): string[] {
   const first = command.split(/\s+/)[0].toLowerCase();
   switch (first) {
     case "help":
@@ -122,21 +132,29 @@ export function Viewer({
   device,
   route,
   targets,
+  liveRoom,
+  pin,
   onDisconnect,
   onToast,
 }: {
   device: Device;
   route: EndpointRoute;
   targets: DisplayTarget[];
+  liveRoom?: DiscoveredRoom;
+  pin?: string;
   onDisconnect: (summary: SessionSummary) => void;
   onToast: (message: string, tone?: "info" | "success" | "error") => void;
 }) {
+  const isLive = Boolean(liveRoom);
   const [phase, setPhase] = useState<"handshake" | "live">("handshake");
   const [step, setStep] = useState(0);
+  const [targetList, setTargetList] = useState<DisplayTarget[]>(targets);
   const [target, setTarget] = useState<DisplayTarget | undefined>(targets[0]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [sample, setSample] = useState(() => initialTelemetry(route));
+  const [hostTelemetry, setHostTelemetry] = useState<HostTelemetrySnapshot | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [actions, setActions] = useState({ keyboard: true, mouse: true, audio: true });
   const [fullscreen, setFullscreen] = useState(false);
   const [recording, setRecording] = useState<{ startedAt: number; elapsed: number } | null>(null);
@@ -145,29 +163,220 @@ export function Viewer({
 
   const [clipboard, setClipboard] = useState("Build finished in 42.8s. Artifacts are ready for review.");
   const [clipboardSyncedAt, setClipboardSyncedAt] = useState<string | null>(null);
-  const [terminalShell, setTerminalShell] = useState<"powershell" | "zsh">(device.platform === "macos" ? "zsh" : "powershell");
-  const [terminalLines, setTerminalLines] = useState<TerminalLine[]>(() => terminalSeed(device.platform === "macos" ? "zsh" : "powershell"));
+  const [terminalShell, setTerminalShell] = useState<"powershell" | "zsh" | "bash">(
+    isLive ? "bash" : device.platform === "macos" ? "zsh" : "powershell",
+  );
+  const [terminalCwd, setTerminalCwd] = useState<string>("~");
+  const [terminalLines, setTerminalLines] = useState<TerminalLine[]>(() =>
+    terminalSeed(isLive ? "bash" : device.platform === "macos" ? "zsh" : "powershell"),
+  );
   const [terminalInput, setTerminalInput] = useState("");
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hostCanvasRef = useRef<HTMLCanvasElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const startedAtRef = useRef(Date.now());
   const latencyRef = useRef({ sum: 0, count: 0 });
+  const transportRef = useRef<LiveHostTransport | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<BlobPart[]>([]);
 
+  // Connect live transport or run simulated handshake + Tauri IPC
   useEffect(() => {
-    const stepTimer = window.setInterval(() => setStep((current) => Math.min(current + 1, HANDSHAKE_STEPS.length - 1)), 380);
-    const liveTimer = window.setTimeout(() => setPhase("live"), 1600);
+    void tauriStartSession(device.id, target?.id);
+
+    if (!liveRoom) {
+      const stepTimer = window.setInterval(() => setStep((current) => Math.min(current + 1, HANDSHAKE_STEPS.length - 1)), 380);
+      const liveTimer = window.setTimeout(() => setPhase("live"), 1600);
+      return () => {
+        window.clearInterval(stepTimer);
+        window.clearTimeout(liveTimer);
+        void tauriStopSession();
+      };
+    }
+
+    const stepTimer = window.setInterval(() => setStep((current) => Math.min(current + 1, HANDSHAKE_STEPS.length - 1)), 280);
+    const transport = new LiveHostTransport(liveRoom, pin ?? "", {
+      onPhase: (nextPhase) => {
+        if (nextPhase === "live") {
+          setStep(HANDSHAKE_STEPS.length - 1);
+          setPhase("live");
+        } else if (nextPhase === "failed") {
+          onToast("Connection failed or pairing rejected", "error");
+        }
+      },
+      onTargets: (nextTargets) => {
+        setTargetList(nextTargets);
+        setTarget(nextTargets[0]);
+      },
+      onTelemetry: (snap) => {
+        setHostTelemetry(snap);
+      },
+      onRtt: (rttMs) => {
+        setSample((prev) => ({ ...prev, latencyMs: rttMs, jitterMs: Math.max(1, Math.round(rttMs * 0.15)), lossPct: 0 }));
+      },
+      onStream: (stream) => {
+        setRemoteStream(stream);
+      },
+      onTerminalOutput: ({ lines, cwd }) => {
+        setTerminalCwd(cwd);
+        setTerminalLines((current) => [
+          ...current,
+          ...(lines.length > 0 ? lines.map((text) => ({ text, tone: "out" as const })) : []),
+        ]);
+      },
+      onClipboardValue: (text, syncedAt) => {
+        setClipboard(text);
+        setClipboardSyncedAt(new Date(syncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        onToast("Pulled live clipboard from host", "info");
+      },
+      onClipboardAck: (syncedAt) => {
+        setClipboardSyncedAt(new Date(syncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        onToast("Clipboard synced to host", "success");
+      },
+      onFileProgress: (id, progressPct) => {
+        setTransfers((current) =>
+          current.map((item) =>
+            item.id === id ? { ...item, progress: progressPct, status: progressPct >= 99 ? "verifying" : "sending" } : item,
+          ),
+        );
+      },
+      onFileVerified: ({ id, sha256, verified, savedPath }) => {
+        setTransfers((current) =>
+          current.map((item) =>
+            item.id === id
+              ? { ...item, progress: 100, status: "done", hash: sha256, savedPath }
+              : item,
+          ),
+        );
+        onToast(verified ? "File verified by host (SHA-256)" : "File hash mismatch!", verified ? "success" : "error");
+      },
+      onError: (reason) => {
+        onToast(reason, "error");
+      },
+    });
+    transportRef.current = transport;
+    transport.connect();
+
     return () => {
       window.clearInterval(stepTimer);
-      window.clearTimeout(liveTimer);
+      transport.close();
+      transportRef.current = null;
+      void tauriStopSession();
     };
-  }, []);
+  }, [device.id, liveRoom, pin]);
 
   useEffect(() => {
+    if (videoRef.current && remoteStream) {
+      videoRef.current.srcObject = remoteStream;
+      void videoRef.current.play().catch(() => undefined);
+    }
+  }, [remoteStream]);
+
+  // Render live host telemetry desktop onto canvas when connected to Local Host Agent (no WebRTC video track)
+  useEffect(() => {
+    if (!isLive || remoteStream || !hostTelemetry) return;
+    const canvas = hostCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, "#080D1A");
+    grad.addColorStop(1, "#0F1930");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(122, 162, 247, 0.07)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+
+    // Window frame
+    ctx.fillStyle = "rgba(16, 24, 42, 0.92)";
+    ctx.strokeStyle = "rgba(122, 162, 247, 0.3)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(70, 55, w - 140, h - 110, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#7AA2F7";
+    ctx.font = "600 22px system-ui, sans-serif";
+    ctx.fillText(`${hostTelemetry.hostname} · Live Host Session`, 105, 108);
+
+    ctx.fillStyle = "#34D399";
+    ctx.font = "500 14px monospace";
+    ctx.fillText(`● CONNECTED · @nexus/protocol v1 · ${target?.name ?? "Host Display 1"}`, 105, 138);
+
+    const cards = [
+      { label: "CPU LOAD", value: `${hostTelemetry.cpuPct}%`, sub: `1m avg ${hostTelemetry.load1}` },
+      { label: "MEMORY", value: `${hostTelemetry.memUsedPct}%`, sub: `${hostTelemetry.freeMemMb} MB free` },
+      { label: "UPTIME", value: `${Math.floor(hostTelemetry.uptimeSec / 60)}m`, sub: `${hostTelemetry.uptimeSec}s total` },
+      { label: "FILES RX", value: `${hostTelemetry.receivedCount}`, sub: ".nexus-received/" },
+    ];
+    cards.forEach((c, idx) => {
+      const cx = 105 + idx * 195;
+      const cy = 175;
+      ctx.fillStyle = "rgba(10, 15, 31, 0.85)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.18)";
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, 175, 110, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#94A3B8";
+      ctx.font = "600 11px monospace";
+      ctx.fillText(c.label, cx + 16, cy + 28);
+
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = "700 28px system-ui, sans-serif";
+      ctx.fillText(c.value, cx + 16, cy + 66);
+
+      ctx.fillStyle = "#64748B";
+      ctx.font = "12px monospace";
+      ctx.fillText(c.sub, cx + 16, cy + 92);
+    });
+
+    ctx.fillStyle = "#CBD5E1";
+    ctx.font = "14px monospace";
+    ctx.fillText(
+      `Pointer: (${Math.round(hostTelemetry.pointer.x * 100)}%, ${Math.round(hostTelemetry.pointer.y * 100)}%)   Last key: ${hostTelemetry.lastKey || "—"}`,
+      105,
+      340,
+    );
+    ctx.fillStyle = "#64748B";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.fillText("Use Terminal, Clipboard, or drag-and-drop Files below to interact with this host in real time.", 105, 375);
+
+    // Draw live remote cursor dot
+    const px = hostTelemetry.pointer.x * w;
+    const py = hostTelemetry.pointer.y * h;
+    ctx.fillStyle = "#34D399";
+    ctx.beginPath();
+    ctx.arc(px, py, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }, [isLive, remoteStream, hostTelemetry, target]);
+
+  useEffect(() => {
+    if (isLive) return;
     const timer = window.setInterval(() => setSample((previous) => nextTelemetry(previous, route)), 1300);
     return () => window.clearInterval(timer);
-  }, [route]);
+  }, [isLive, route]);
 
   useEffect(() => {
     latencyRef.current.sum += sample.latencyMs;
@@ -192,7 +401,9 @@ export function Viewer({
     terminalEndRef.current?.scrollIntoView({ block: "end" });
   }, [terminalLines, sheet]);
 
+  // Simulated transfer progress only when not connected to a live host
   useEffect(() => {
+    if (isLive) return;
     const timer = window.setInterval(() => {
       setTransfers((current) => {
         const active = current.some((item) => item.status !== "done");
@@ -209,7 +420,7 @@ export function Viewer({
       });
     }, 650);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isLive]);
 
   const quality = latencyQuality(sample.latencyMs, sample.lossPct);
 
@@ -233,16 +444,47 @@ export function Viewer({
   };
 
   const startRecording = () => {
+    const stream = remoteStream ?? hostCanvasRef.current?.captureStream(30) ?? null;
+    if (stream && typeof MediaRecorder !== "undefined") {
+      try {
+        recordedChunksRef.current = [];
+        const recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) recordedChunksRef.current.push(e.data);
+        };
+        recorder.onstop = () => {
+          const blob = new Blob(recordedChunksRef.current, { type: "video/webm" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `nexus-session-${Date.now()}.webm`;
+          a.click();
+          URL.revokeObjectURL(url);
+        };
+        recorder.start(500);
+        recorderRef.current = recorder;
+      } catch {
+        // Fallback to timer-only recording
+      }
+    }
     setRecording({ startedAt: Date.now(), elapsed: 0 });
-    onToast("Recording · ~/Movies/NEXUS/session.mkv", "info");
+    onToast(stream ? "Recording live stream to WebM…" : "Recording · ~/Movies/NEXUS/session.mkv", "info");
   };
 
   const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+      recorderRef.current = null;
+    }
     setRecording(null);
-    onToast("Recording saved · 1080p H.265 with Opus audio", "success");
+    onToast("Recording saved", "success");
   };
 
   const disconnect = () => {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+    transportRef.current?.close();
     const avg = latencyRef.current.count > 0 ? Math.round(latencyRef.current.sum / latencyRef.current.count) : sample.latencyMs;
     onDisconnect({
       elapsedSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
@@ -267,6 +509,13 @@ export function Viewer({
     setTransfers((current) => [...current, ...draft]);
     onToast(`Sending ${list.length} file${list.length > 1 ? "s" : ""} over the encrypted channel`, "info");
 
+    if (transportRef.current) {
+      await Promise.all(
+        list.map((file, index) => transportRef.current!.sendFile(`${base}-${index}`, file)),
+      );
+      return;
+    }
+
     await Promise.all(
       list.map(async (file, index) => {
         if (file.size > 16 * 1024 * 1024) return;
@@ -286,13 +535,24 @@ export function Viewer({
     if (!command) return;
     if (command === "clear") {
       setTerminalLines([]);
+      setTerminalInput("");
       return;
     }
     if (command === "exit") {
       setSheet(null);
       return;
     }
-    setTerminalLines((current) => [...current, { text: `${promptFor(terminalShell)} ${command}`, tone: "cmd" }, ...terminalOutput(command, terminalShell).map((text) => ({ text, tone: "out" as const }))]);
+    if (transportRef.current && isLive) {
+      setTerminalLines((current) => [...current, { text: `${terminalCwd} $ ${command}`, tone: "cmd" }]);
+      transportRef.current.sendTerminalCommand(command);
+      setTerminalInput("");
+      return;
+    }
+    setTerminalLines((current) => [
+      ...current,
+      { text: `${promptFor(terminalShell)} ${command}`, tone: "cmd" },
+      ...terminalOutput(command, terminalShell).map((text) => ({ text, tone: "out" as const })),
+    ]);
     setTerminalInput("");
   };
 
@@ -346,7 +606,7 @@ export function Viewer({
                 />
                 <div className="absolute right-0 top-10 z-40 w-[290px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-line bg-[#121A2C] p-1.5 shadow-2xl">
                   {(["display", "window"] as const).map((kind) => {
-                    const items = targets.filter((item) => item.kind === kind);
+                    const items = targetList.filter((item) => item.kind === kind);
                     if (items.length === 0) return null;
                     return (
                       <div key={kind} className="py-1">
@@ -360,6 +620,7 @@ export function Viewer({
                             onClick={() => {
                               setTarget(item);
                               setSwitcherOpen(false);
+                              transportRef.current?.selectTarget(item.id);
                               onToast(`Switched to ${item.name}`, "info");
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink/90 transition hover:bg-white/[0.06]"
@@ -387,12 +648,28 @@ export function Viewer({
       <main className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
         <div
           ref={stageRef}
-          className="stage-bg relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-line bg-[#0A0F1F]"
+          tabIndex={0}
+          className="stage-bg relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-line bg-[#0A0F1F] focus:outline-none"
           onPointerMove={(event) => {
             if (!actions.mouse || !cursorRef.current) return;
             const rect = event.currentTarget.getBoundingClientRect();
+            const relX = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+            const relY = Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height)));
             cursorRef.current.style.opacity = "1";
             cursorRef.current.style.transform = `translate(${event.clientX - rect.left}px, ${event.clientY - rect.top}px)`;
+            transportRef.current?.sendInput({ kind: "pointer", action: "move", x: relX, y: relY, buttons: event.buttons });
+          }}
+          onPointerDown={(event) => {
+            if (!actions.mouse) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const relX = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+            const relY = Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height)));
+            transportRef.current?.sendInput({ kind: "pointer", action: "down", x: relX, y: relY, buttons: event.buttons });
+            void tauriSendInput({ kind: "pointer", action: "down", x: relX, y: relY, buttons: event.buttons } as never);
+          }}
+          onKeyDown={(event) => {
+            if (!actions.keyboard) return;
+            transportRef.current?.sendInput({ kind: "key", action: "down", key: event.key, code: event.code });
           }}
           onPointerLeave={() => {
             if (cursorRef.current) cursorRef.current.style.opacity = "0";
@@ -408,16 +685,28 @@ export function Viewer({
             void onFiles(event.dataTransfer.files);
           }}
         >
-          <div className="absolute inset-0 grid place-items-center px-6">
-            <div className="text-center">
-              <Monitor className="mx-auto h-9 w-9 text-accent/70" strokeWidth={1.4} aria-hidden />
-              <p className="mt-2.5 text-[16px] font-semibold text-ink">Remote Display</p>
-              <p className="mt-1 font-mono text-[11px] text-muted">
-                {target ? `${target.width} × ${target.height}` : "No target"} · 60 FPS target
-              </p>
-              <p className="mt-4 hidden text-[10.5px] text-muted/50 sm:block">Drag files here to send over the encrypted channel</p>
+          {remoteStream ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted={!actions.audio}
+              className="h-full w-full object-contain"
+            />
+          ) : isLive && hostTelemetry ? (
+            <canvas ref={hostCanvasRef} width={960} height={540} className="h-full w-full object-contain" />
+          ) : (
+            <div className="absolute inset-0 grid place-items-center px-6">
+              <div className="text-center">
+                <Monitor className="mx-auto h-9 w-9 text-accent/70" strokeWidth={1.4} aria-hidden />
+                <p className="mt-2.5 text-[16px] font-semibold text-ink">Remote Display</p>
+                <p className="mt-1 font-mono text-[11px] text-muted">
+                  {target ? `${target.width} × ${target.height}` : "No target"} · 60 FPS target
+                </p>
+                <p className="mt-4 hidden text-[10.5px] text-muted/50 sm:block">Drag files here to send over the encrypted channel</p>
+              </div>
             </div>
-          </div>
+          )}
 
           <div
             ref={cursorRef}
@@ -558,12 +847,13 @@ export function Viewer({
                 aria-label="Terminal shell"
                 value={terminalShell}
                 onChange={(event) => {
-                  const nextShell = event.target.value as "powershell" | "zsh";
+                  const nextShell = event.target.value as "powershell" | "zsh" | "bash";
                   setTerminalShell(nextShell);
                   setTerminalLines(terminalSeed(nextShell));
                 }}
                 className="ml-auto h-7 rounded-md border border-line bg-base/60 px-1.5 text-[10.5px] text-ink focus:outline-none"
               >
+                {isLive && <option value="bash" className="bg-panel">bash (Live)</option>}
                 <option value="powershell" className="bg-panel">PowerShell</option>
                 <option value="zsh" className="bg-panel">zsh</option>
               </select>
@@ -589,14 +879,16 @@ export function Viewer({
                 runCommand(terminalInput);
               }}
             >
-              <span className="shrink-0 font-mono text-[10.5px] text-ok">{promptFor(terminalShell)}</span>
+              <span className="max-w-[160px] shrink-0 truncate font-mono text-[10.5px] text-ok">
+                {isLive ? `${terminalCwd} $` : promptFor(terminalShell)}
+              </span>
               <input
                 value={terminalInput}
                 onChange={(event) => setTerminalInput(event.target.value)}
                 aria-label="Terminal command"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="help"
+                placeholder={isLive ? "uname -a" : "help"}
                 className="h-7 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-ink placeholder:text-muted/40 focus:outline-none"
               />
               <span className="shrink-0 rounded border border-line px-1 py-0.5 text-[9px] text-muted">↵</span>
@@ -633,6 +925,10 @@ export function Viewer({
               <button
                 type="button"
                 onClick={() => {
+                  if (transportRef.current && isLive) {
+                    transportRef.current.sendClipboard(clipboard);
+                    return;
+                  }
                   setClipboardSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
                   onToast("Clipboard sent to remote", "success");
                 }}
@@ -643,6 +939,10 @@ export function Viewer({
               <button
                 type="button"
                 onClick={() => {
+                  if (transportRef.current && isLive) {
+                    transportRef.current.pullClipboard();
+                    return;
+                  }
                   setClipboard(REMOTE_CLIPBOARD);
                   setClipboardSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
                   onToast("Pulled remote clipboard", "info");
@@ -717,7 +1017,8 @@ export function Viewer({
   );
 }
 
-function promptFor(shell: "powershell" | "zsh"): string {
+function promptFor(shell: "powershell" | "zsh" | "bash"): string {
+  if (shell === "bash") return "host@nexus ~ $";
   return shell === "powershell" ? "PS C:\\Users\\lightning>" : "lightning@nexus ~ %";
 }
 
